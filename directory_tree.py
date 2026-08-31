@@ -1436,7 +1436,7 @@ def run_spider_tree(
     root_name = parsed_target.netloc
 
     if not quiet:
-        print(f"{COLOR_BOLD}{COLOR_CYAN}Spider-Tree - Web Directory Tree Generator{COLOR_RESET}" if not no_color and supports_color() else "Spider-Tree - Web Directory Tree Generator")
+        print(f"{COLOR_BOLD}{COLOR_CYAN}Spider Tree - Web Directory Tree Generator{COLOR_RESET}" if not no_color and supports_color() else "Spider Tree - Web Directory Tree Generator")
         print(f"[*] Target URL : {target_url}")
         print(f"[*] Max Depth  : {max_depth} | Max Pages: {max_pages} | Concurrency: {num_threads} threads")
         print(f"[*] Assets     : {'Enabled' if include_assets else 'Disabled'}")
@@ -1558,7 +1558,7 @@ def run_spider_tree(
 def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="directory_tree.py",
-        description="Spider-Tree: Web Directory Tree Generator (Passive discovery + Active Crawler + Multi-format Exporter)",
+        description="Spider Tree: Web Directory Tree Generator (Passive discovery + Active Crawler + Multi-format Exporter)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -1571,7 +1571,14 @@ Examples:
 
     parser.add_argument(
         "url",
-        help="Target website URL (e.g. https://example.com)"
+        nargs="?",
+        default=None,
+        help="Target website URL (e.g. https://example.com). If omitted, opens the graphical interface."
+    )
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Launch the Spider Tree Graphical User Interface (GUI)"
     )
     parser.add_argument(
         "-d", "--max-depth",
@@ -1656,6 +1663,21 @@ Examples:
 
 def main():
     args = parse_args()
+    
+    # If no URL is provided or --gui flag is present, open GUI
+    if args.gui or not args.url:
+        try:
+            from gui import start_gui
+            start_gui()
+            return
+        except ImportError as e:
+            if args.gui:
+                print(f"[!] Errore nel caricamento della GUI: {e}", file=sys.stderr)
+                sys.exit(1)
+            # If GUI cannot be loaded and no args were given, show help
+            parse_args(["--help"])
+            return
+
     try:
         run_spider_tree(
             target_url=args.url,

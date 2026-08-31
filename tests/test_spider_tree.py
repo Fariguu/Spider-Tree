@@ -289,5 +289,23 @@ class TestEndToEndMockServer(unittest.TestCase):
             os.remove(out_html)
 
 
+class TestGUIAndCLI(unittest.TestCase):
+
+    def test_cli_parser_defaults(self):
+        from directory_tree import parse_args
+        args = parse_args([])
+        self.assertIsNone(args.url)
+        self.assertFalse(args.gui)
+
+        args_with_url = parse_args(["https://example.com", "-d", "4"])
+        self.assertEqual(args_with_url.url, "https://example.com")
+        self.assertEqual(args_with_url.max_depth, 4)
+
+    def test_gui_module_importable(self):
+        import gui
+        self.assertTrue(hasattr(gui, "SpiderTreeGUI"))
+        self.assertTrue(hasattr(gui, "start_gui"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -42,7 +42,33 @@ Requisiti:
 
 ---
 
-## Utilizzo Rapido
+---
+
+## Interfaccia Grafica (GUI)
+
+Spider-Tree include un'interfaccia grafica moderna per avviare scansioni in modo visuale:
+
+```bash
+# Avvio della GUI
+python gui.py
+# oppure semplicemente avviando lo script senza parametri
+python directory_tree.py
+```
+
+### Funzionalità dell'interfaccia:
+1. **Inserimento del dominio target** con pulsante per incollare rapidamente dagli appunti.
+2. **Selezione in anticipo del formato di output**:
+   - *HTML Interattivo* (`.html`)
+   - *Markdown* (`.md`)
+   - *JSON Strutturato* (`.json`)
+   - *Testo Semplice* (`.txt`)
+3. **Opzioni di scansione**: regolazione di profondità massima, limite di pagine, asset, sitemap e thread concorrenti.
+4. **Scansione asincrona in background**: barra di avanzamento e visualizzazione del log live delle pagine scansionate.
+5. **Download e visualizzazione**: pulsanti dedicati per scaricare/salvare il report nel percorso desiderato ed aprirlo immediatamente nel browser o nell'editor.
+
+---
+
+## Utilizzo Rapido da Linea di Comando (CLI)
 
 ### Scansione di base con visualizzazione su console
 ```bash
