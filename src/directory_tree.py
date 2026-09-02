@@ -96,6 +96,39 @@ def is_ignored_resource(url: str) -> bool:
         return False
 
 
+def _clean_netloc(scheme: str, netloc: str) -> str:
+    lowered = netloc.lower()
+    if scheme == "http" and lowered.endswith(":80"):
+        return lowered[:-3]
+    if scheme == "https" and lowered.endswith(":443"):
+        return lowered[:-4]
+    return lowered
+
+
+def _resolve_path_segments(path: str) -> str:
+    if not path:
+        return "/"
+
+    leading_slash = path.startswith("/")
+    trailing_slash = path.endswith("/") and len(path) > 1
+    segments = [seg for seg in path.split("/") if seg and seg != "."]
+
+    resolved: List[str] = []
+    for seg in segments:
+        if seg == "..":
+            if resolved:
+                resolved.pop()
+        else:
+            resolved.append(seg)
+
+    res_path = "/".join(resolved)
+    if leading_slash:
+        res_path = "/" + res_path
+    if trailing_slash and resolved:
+        res_path = res_path + "/"
+    return res_path or "/"
+
+
 def normalize_url(url: str, include_query: bool = False) -> str:
     """Normalizes a URL, stripping fragments and standardizing slashes."""
     try:
@@ -104,33 +137,8 @@ def normalize_url(url: str, include_query: bool = False) -> str:
         return url
 
     scheme = parsed.scheme.lower()
-    netloc = parsed.netloc.lower()
-
-    if scheme == "http" and netloc.endswith(":80"):
-        netloc = netloc[:-3]
-    elif scheme == "https" and netloc.endswith(":443"):
-        netloc = netloc[:-4]
-
-    path = parsed.path
-    if not path:
-        path = "/"
-    else:
-        leading_slash = path.startswith("/")
-        trailing_slash = path.endswith("/") and len(path) > 1
-        segments = [seg for seg in path.split("/") if seg and seg != "."]
-        
-        resolved = []
-        for seg in segments:
-            if seg == "..":
-                if resolved:
-                    resolved.pop()
-            else:
-                resolved.append(seg)
-                
-        path = ("/" if leading_slash else "") + "/".join(resolved) + ("/" if trailing_slash and resolved else "")
-        if not path:
-            path = "/"
-
+    netloc = _clean_netloc(scheme, parsed.netloc)
+    path = _resolve_path_segments(parsed.path)
     query = parsed.query if include_query else ""
     return urllib.parse.urlunparse((scheme, netloc, path, "", query, ""))
 
@@ -217,7 +225,7 @@ class TreeNode:
             "is_directory": self.is_directory,
             "node_type": self.node_type,
             "status_code": self.status_code,
-            "sources": sorted(list(self.sources)),
+            "sources": sorted(self.sources),
             "children": [c.to_dict() for c in sorted_children]
         }
 
@@ -306,6 +314,14 @@ class TrieTree:
         return stats
 
 
+def _create_secure_ssl_context() -> ssl.SSLContext:
+    """Creates an SSLContext configured with PROTOCOL_TLS_CLIENT and TLS 1.2+ minimum."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 # ---------------------------------------------------------------------------
 # Passive Discovery
 # ---------------------------------------------------------------------------
@@ -319,7 +335,7 @@ class PassiveDiscovery:
         self.origin = f"{self.parsed_base.scheme}://{self.parsed_base.netloc}"
         self.user_agent = user_agent
         self.timeout = timeout
-        self.ssl_context = ssl.create_default_context()
+        self.ssl_context = _create_secure_ssl_context()
         self.discovered_urls: Set[Tuple[str, str]] = set()
 
     def _fetch(self, url: str) -> Optional[Tuple[bytes, Dict[str, str]]]:
@@ -340,27 +356,56 @@ class PassiveDiscovery:
         except Exception:
             return None
 
+    def _extract_sitemaps_from_robots(self) -> List[str]:
+        res = self._fetch(urllib.parse.urljoin(self.origin, "/robots.txt"))
+        if not res:
+            return []
+        sitemaps: List[str] = []
+        try:
+            text = res[0].decode("utf-8", errors="ignore")
+            for line in text.splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    if k.strip().lower() == "sitemap" and v.strip():
+                        sitemaps.append(v.strip())
+        except Exception:
+            pass
+        return sitemaps
+
+    def _handle_sitemap_index(self, root: ET.Element, sitemap_targets: List[str]) -> None:
+        for elem in root.iter():
+            elem_tag = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
+            if elem_tag == "loc" and elem.text:
+                sitemap_targets.append(elem.text.strip())
+
+    def _handle_sitemap_urlset(self, root: ET.Element) -> None:
+        for elem in root.iter():
+            elem_tag = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
+            if elem_tag == "loc" and elem.text:
+                u = normalize_url(elem.text.strip())
+                if not is_ignored_resource(u):
+                    self.discovered_urls.add((u, "sitemap"))
+
+    def _parse_sitemap_xml(self, xml_bytes: bytes, sitemap_targets: List[str]) -> None:
+        try:
+            root = ET.fromstring(xml_bytes)
+        except Exception:
+            return
+
+        tag = root.tag.split("}")[-1] if "}" in root.tag else root.tag
+        if tag == "sitemapindex":
+            self._handle_sitemap_index(root, sitemap_targets)
+        elif tag == "urlset":
+            self._handle_sitemap_urlset(root)
+
     def run(self) -> Set[str]:
         sitemap_targets = [
             urllib.parse.urljoin(self.origin, "/sitemap.xml"),
             urllib.parse.urljoin(self.origin, "/sitemap_index.xml")
         ]
+        sitemap_targets.extend(self._extract_sitemaps_from_robots())
 
-        # Check robots.txt
-        res = self._fetch(urllib.parse.urljoin(self.origin, "/robots.txt"))
-        if res:
-            try:
-                text = res[0].decode("utf-8", errors="ignore")
-                for line in text.splitlines():
-                    if ":" in line:
-                        k, v = line.split(":", 1)
-                        if k.strip().lower() == "sitemap" and v.strip():
-                            sitemap_targets.append(v.strip())
-            except Exception:
-                pass
-
-        # Traverse sitemaps
-        visited = set()
+        visited: Set[str] = set()
         while sitemap_targets:
             sm_url = sitemap_targets.pop(0)
             if sm_url in visited:
@@ -368,26 +413,8 @@ class PassiveDiscovery:
             visited.add(sm_url)
 
             res = self._fetch(sm_url)
-            if not res:
-                continue
-            try:
-                root = ET.fromstring(res[0])
-            except Exception:
-                continue
-
-            tag = root.tag.split("}")[-1] if "}" in root.tag else root.tag
-            if tag == "sitemapindex":
-                for elem in root.iter():
-                    elem_tag = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
-                    if elem_tag == "loc" and elem.text:
-                        sitemap_targets.append(elem.text.strip())
-            elif tag == "urlset":
-                for elem in root.iter():
-                    elem_tag = elem.tag.split("}")[-1] if "}" in elem.tag else elem.tag
-                    if elem_tag == "loc" and elem.text:
-                        u = normalize_url(elem.text.strip())
-                        if not is_ignored_resource(u):
-                            self.discovered_urls.add((u, "sitemap"))
+            if res:
+                self._parse_sitemap_xml(res[0], sitemap_targets)
 
         return {u for u, _ in self.discovered_urls}
 
@@ -423,7 +450,7 @@ class WebCrawler:
         self.timeout = timeout
         self.progress_callback = progress_callback
         self.cancel_event = cancel_event or threading.Event()
-        self.ssl_context = ssl.create_default_context()
+        self.ssl_context = _create_secure_ssl_context()
 
         self.lock = threading.Lock()
         self.visited: Set[str] = set()
@@ -481,67 +508,85 @@ class WebCrawler:
         except Exception:
             return 0, set()
 
-    def run(self, initial_seeds: Optional[Set[str]] = None) -> Dict[str, int]:
+    def _init_queue(self, initial_seeds: Optional[Set[str]]) -> List[Tuple[str, int]]:
         queue: List[Tuple[str, int]] = [(self.start_url, 0)]
-        if initial_seeds:
-            for s in initial_seeds:
-                ns = normalize_url(s)
-                if self.is_in_scope(ns) and ns != self.start_url:
-                    queue.append((ns, 1))
+        if not initial_seeds:
+            return queue
+        for s in initial_seeds:
+            ns = normalize_url(s)
+            if self.is_in_scope(ns) and ns != self.start_url:
+                queue.append((ns, 1))
+        return queue
 
+    def _pop_batch(self, queue: List[Tuple[str, int]], processed_count: int) -> List[Tuple[str, int]]:
+        batch: List[Tuple[str, int]] = []
+        with self.lock:
+            while queue:
+                u, d = queue.pop(0)
+                nu = normalize_url(u)
+                if nu not in self.visited and self.is_in_scope(nu):
+                    self.visited.add(nu)
+                    batch.append((nu, d))
+                    if self.max_pages > 0 and (processed_count + len(batch)) >= self.max_pages:
+                        break
+        return batch
+
+    def _find_new_candidates(self, depth: int, links: Set[str]) -> List[Tuple[str, int]]:
+        if depth >= self.max_depth:
+            return []
+        candidates: List[Tuple[str, int]] = []
+        for l in links:
+            nl = normalize_url(l)
+            if self.is_in_scope(nl):
+                with self.lock:
+                    if nl not in self.visited:
+                        candidates.append((nl, depth + 1))
+        return candidates
+
+    def _process_batch(
+        self,
+        batch: List[Tuple[str, int]],
+        queue_len: int,
+        processed_count: int
+    ) -> Tuple[int, List[Tuple[str, int]]]:
+        next_candidates: List[Tuple[str, int]] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.num_threads) as executor:
+            futures = {
+                executor.submit(self._fetch_and_process, item[0]): item
+                for item in batch
+            }
+            for fut in concurrent.futures.as_completed(futures):
+                if self.cancel_event.is_set():
+                    break
+                url, depth = futures[fut]
+                status_code, links = fut.result()
+                with self.lock:
+                    processed_count += 1
+                    self.results[url] = status_code
+
+                if self.progress_callback:
+                    total_estimate = processed_count + queue_len + len(next_candidates)
+                    self.progress_callback(processed_count, total_estimate, url, len(self.results))
+
+                next_candidates.extend(self._find_new_candidates(depth, links))
+        return processed_count, next_candidates
+
+    def run(self, initial_seeds: Optional[Set[str]] = None) -> Dict[str, int]:
+        queue = self._init_queue(initial_seeds)
         processed_count = 0
 
         while queue and not self.cancel_event.is_set():
-            batch = []
-            with self.lock:
-                while queue:
-                    u, d = queue.pop(0)
-                    nu = normalize_url(u)
-                    if nu not in self.visited and self.is_in_scope(nu):
-                        self.visited.add(nu)
-                        batch.append((nu, d))
-                        if self.max_pages > 0 and (processed_count + len(batch)) >= self.max_pages:
-                            break
-
+            batch = self._pop_batch(queue, processed_count)
             if not batch:
                 break
 
-            next_candidates = []
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=self.num_threads) as executor:
-                futures = {
-                    executor.submit(self._fetch_and_process, item[0]): item
-                    for item in batch
-                }
-
-                for fut in concurrent.futures.as_completed(futures):
-                    if self.cancel_event.is_set():
-                        break
-
-                    url, depth = futures[fut]
-                    status_code, links = fut.result()
-
-                    with self.lock:
-                        processed_count += 1
-                        self.results[url] = status_code
-
-                    # Report progress
-                    if self.progress_callback:
-                        total_estimate = processed_count + len(queue) + len(next_candidates)
-                        self.progress_callback(processed_count, total_estimate, url, len(self.results))
-
-                    if depth < self.max_depth:
-                        for l in links:
-                            nl = normalize_url(l)
-                            if self.is_in_scope(nl):
-                                with self.lock:
-                                    if nl not in self.visited:
-                                        next_candidates.append((nl, depth + 1))
+            processed_count, next_candidates = self._process_batch(
+                batch, len(queue), processed_count
+            )
+            queue.extend(next_candidates)
 
             if self.max_pages > 0 and processed_count >= self.max_pages:
                 break
-
-            queue.extend(next_candidates)
 
         return self.results
 
@@ -559,51 +604,50 @@ class ConsoleRenderer:
     def __init__(self, use_color: bool = True):
         self.use_color = use_color and supports_color()
 
+    def _format_node_name(self, node: TreeNode) -> str:
+        name = f"{node.name}/" if node.is_directory else node.name
+        if not self.use_color:
+            return name
+        color = f"{COLOR_BOLD}{COLOR_BLUE}" if node.is_directory else COLOR_RESET
+        return f"{color}{name}{COLOR_RESET}"
+
+    def _format_status_badge(self, status_code: Optional[int]) -> str:
+        if not status_code:
+            return ""
+        if not self.use_color:
+            return f" [{status_code}]"
+        if 200 <= status_code < 300:
+            badge_color = COLOR_GREEN
+        elif 300 <= status_code < 400:
+            badge_color = COLOR_CYAN
+        else:
+            badge_color = COLOR_RED
+        return f" {badge_color}[{status_code}]{COLOR_RESET}"
+
+    def _render_subtree(self, node: TreeNode, prefix: str, lines: List[str]) -> None:
+        children = sorted(
+            node.children.values(),
+            key=lambda c: (not c.is_directory, c.name.lower())
+        )
+        count = len(children)
+        for idx, child in enumerate(children):
+            is_last = (idx == count - 1)
+            connector = "└── " if is_last else "├── "
+            child_prefix = prefix + ("    " if is_last else "│   ")
+
+            name = self._format_node_name(child)
+            badge = self._format_status_badge(child.status_code)
+            lines.append(f"{prefix}{connector}{name}{badge}")
+            self._render_subtree(child, child_prefix, lines)
+
     def render(self, tree: TrieTree) -> str:
         lines: List[str] = []
         root = tree.root
-
         root_name = f"{root.name}/"
         if self.use_color:
             root_name = f"{COLOR_BOLD}{COLOR_CYAN}{root_name}{COLOR_RESET}"
         lines.append(root_name)
-
-        def _walk(node: TreeNode, prefix: str):
-            children = sorted(
-                node.children.values(),
-                key=lambda c: (not c.is_directory, c.name.lower())
-            )
-            count = len(children)
-
-            for idx, child in enumerate(children):
-                is_last = (idx == count - 1)
-                connector = "└── " if is_last else "├── "
-                child_prefix = prefix + ("    " if is_last else "│   ")
-
-                name = child.name + ("/" if child.is_directory else "")
-                if self.use_color:
-                    if child.is_directory:
-                        name = f"{COLOR_BOLD}{COLOR_BLUE}{name}{COLOR_RESET}"
-                    else:
-                        name = f"{COLOR_RESET}{name}"
-
-                badge = ""
-                if child.status_code:
-                    code = child.status_code
-                    if self.use_color:
-                        if 200 <= code < 300:
-                            badge = f" {COLOR_GREEN}[{code}]{COLOR_RESET}"
-                        elif 300 <= code < 400:
-                            badge = f" {COLOR_CYAN}[{code}]{COLOR_RESET}"
-                        else:
-                            badge = f" {COLOR_RED}[{code}]{COLOR_RESET}"
-                    else:
-                        badge = f" [{code}]"
-
-                lines.append(f"{prefix}{connector}{name}{badge}")
-                _walk(child, child_prefix)
-
-        _walk(root, "")
+        self._render_subtree(root, "", lines)
         return "\n".join(lines)
 
 

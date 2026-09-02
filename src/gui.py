@@ -29,18 +29,33 @@ except ImportError:
     Image = None
     ImageTk = None
 
-# Add current directory to path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# Add current directory and parent to path for resilient imports
+current_dir = os.path.dirname(os.path.abspath(__file__))
+parent_dir = os.path.dirname(current_dir)
+for p in (current_dir, parent_dir):
+    if p not in sys.path:
+        sys.path.insert(0, p)
 
-from directory_tree import (
-    HtmlRenderer,
-    JsonRenderer,
-    MarkdownRenderer,
-    PassiveDiscovery,
-    TrieTree,
-    WebCrawler,
-    normalize_url,
-)
+try:
+    from src.directory_tree import (
+        HtmlRenderer,
+        JsonRenderer,
+        MarkdownRenderer,
+        PassiveDiscovery,
+        TrieTree,
+        WebCrawler,
+        normalize_url,
+    )
+except ImportError:
+    from directory_tree import (
+        HtmlRenderer,
+        JsonRenderer,
+        MarkdownRenderer,
+        PassiveDiscovery,
+        TrieTree,
+        WebCrawler,
+        normalize_url,
+    )
 
 # CustomTkinter Configuration (Light Theme)
 ctk.set_appearance_mode("Light")
@@ -193,6 +208,7 @@ class SpiderTreeWizard(ctk.CTk):
         self.generated_content: Optional[str] = None
         self.last_saved_path: Optional[str] = None
         self.start_timestamp: float = 0.0
+        self._timer_after_id: Optional[str] = None
 
         # Build Main Layout
         self._build_stepper_header()
@@ -785,9 +801,33 @@ class SpiderTreeWizard(ctk.CTk):
         self._append_log(f"[*] Avvio scansione: {self.target_url}")
         self._append_log(f"[*] Formato output: {self.export_format.upper()}")
 
+        self._start_timer()
+
         self.scan_thread = threading.Thread(target=self._run_crawl_worker)
         self.scan_thread.daemon = True
         self.scan_thread.start()
+
+    def _start_timer(self):
+        """Starts the smooth real-time timer loop."""
+        self._stop_timer()
+        self._update_timer()
+
+    def _update_timer(self):
+        """Updates real-time elapsed time badge smoothly at 100ms intervals."""
+        if not self.is_scanning:
+            return
+        elapsed = time.time() - self.start_timestamp
+        self.time_badge_lbl.configure(text=f"⏱️ {elapsed:.1f}s")
+        self._timer_after_id = self.after(100, self._update_timer)
+
+    def _stop_timer(self):
+        """Stops the real-time timer loop."""
+        if hasattr(self, "_timer_after_id") and self._timer_after_id:
+            try:
+                self.after_cancel(self._timer_after_id)
+            except Exception:
+                pass
+            self._timer_after_id = None
 
     def _stop_scan(self):
         if self.is_scanning:
@@ -799,11 +839,8 @@ class SpiderTreeWizard(ctk.CTk):
 
     def _on_crawler_progress(self, processed: int, total_estimate: int, current_url: str, total_found: int):
         """Callback from background thread to update spinner text and metrics."""
-        elapsed = round(time.time() - self.start_timestamp, 1)
-
         def _ui():
             self.metric_pages_lbl.configure(text=str(total_found))
-            self.time_badge_lbl.configure(text=f"⏱️ {elapsed}s")
             self.current_url_lbl.configure(text=f"Analisi: {current_url[:75]}...")
             self._append_log(f"  📄 [OK] {current_url}")
 
@@ -824,7 +861,9 @@ class SpiderTreeWizard(ctk.CTk):
                 for s in seeds:
                     trie.insert(s, source="sitemap")
                 if seeds:
-                    self._append_log(f"[+] Trovate {len(seeds)} pagine da sitemap.xml")
+                    count = len(seeds)
+                    self._append_log(f"[+] Trovate {count} pagine da sitemap.xml")
+                    self.after(0, lambda c=count: self.metric_pages_lbl.configure(text=str(c)))
 
             # 2. Active Web Page Crawler
             if not self.cancel_event.is_set():
@@ -887,10 +926,11 @@ class SpiderTreeWizard(ctk.CTk):
     def _on_scan_completed(self, stats: dict, duration: float):
         """Transitions to Step 4 on completion."""
         self.is_scanning = False
+        self._stop_timer()
+        self.time_badge_lbl.configure(text=f"⏱️ {duration:.1f}s")
         self.spinner.stop()
 
         # Update Step 4 view texts
-        fmt_name = self.export_format.upper()
         self.download_btn.configure(text=f"💾 Scarica Report (.{self.export_format})")
         self.step4_summary_lbl.configure(
             text=f"Trovate {stats['total_pages']} pagine web e {stats['directories']} sezioni in {duration}s."
@@ -900,6 +940,7 @@ class SpiderTreeWizard(ctk.CTk):
 
     def _on_scan_failed(self, err_msg: str):
         self.is_scanning = False
+        self._stop_timer()
         self.spinner.stop()
         messagebox.showerror("Errore Scansione", f"Si è verificato un errore: {err_msg}")
         self._show_step(2)
@@ -977,6 +1018,7 @@ class SpiderTreeWizard(ctk.CTk):
             os.system(f"open '{folder}'")
 
     def _reset_to_step1(self):
+        self._stop_timer()
         self.domain_input.delete(0, "end")
         self.target_url = ""
         self.generated_content = None

@@ -1,6 +1,0 @@
-# Spider-Tree is designed to run with Python 3.8+ Standard Library only.
-# No mandatory external packages are required.
-
-# Optional development & testing dependencies:
-# pytest>=7.0.0
-# colorama>=0.4.6

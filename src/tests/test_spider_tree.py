@@ -68,6 +68,45 @@ class TestSpiderTreeCore(unittest.TestCase):
         self.assertEqual(stats["total_pages"], 2)
         self.assertGreaterEqual(stats["directories"], 2)
 
+    def test_tree_node_to_dict_sources(self):
+        trie = TrieTree("example.com", "https://example.com")
+        node = trie.insert("https://example.com/page", source="crawler")
+        node.sources.add("sitemap")
+        d = node.to_dict()
+        self.assertEqual(d["sources"], ["crawler", "sitemap"])
+
+    def test_ssl_context_tls_version(self):
+        import ssl
+        from directory_tree import PassiveDiscovery, WebCrawler
+        pd = PassiveDiscovery("https://example.com")
+        self.assertEqual(pd.ssl_context.minimum_version, ssl.TLSVersion.TLSv1_2)
+        crawler = WebCrawler("https://example.com")
+        self.assertEqual(crawler.ssl_context.minimum_version, ssl.TLSVersion.TLSv1_2)
+
+    def test_console_renderer_formatting(self):
+        trie = TrieTree("example.com", "https://example.com")
+        trie.insert("https://example.com/docs/api.html", status_code=200)
+        renderer = ConsoleRenderer(use_color=False)
+        output = renderer.render(trie)
+        self.assertIn("example.com/", output)
+        self.assertIn("docs/", output)
+        self.assertIn("api.html [200]", output)
+
+    def test_passive_discovery_xml_parsing(self):
+        from directory_tree import PassiveDiscovery
+        pd = PassiveDiscovery("https://example.com")
+        sitemap_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+            <url><loc>https://example.com/page1</loc></url>
+            <url><loc>https://example.com/image.png</loc></url>
+        </urlset>
+        """
+        targets = []
+        pd._parse_sitemap_xml(sitemap_xml, targets)
+        urls = {u for u, _ in pd.discovered_urls}
+        self.assertIn("https://example.com/page1", urls)
+        self.assertNotIn("https://example.com/image.png", urls)
+
     def test_gui_module_importable(self):
         import gui
         self.assertTrue(hasattr(gui, "SpiderTreeWizard"))
@@ -76,3 +115,4 @@ class TestSpiderTreeCore(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
